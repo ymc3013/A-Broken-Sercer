@@ -1,236 +1,314 @@
 import struct
 import os
 
-# OBSURTON — original orchestral boss theme
-# 140 BPM, D Phrygian-inspired, 64 bars, MIDI Type 1.
-# Use an orchestral soundfont / sample library in your DAW for realistic audio.
+# OBSURTON — A Broken Server
+# Original boss theme, composed around a recurring D / Eb / A motif.
+# 140 BPM, 4/4, 64 bars. MIDI Type 1; no external Python packages required.
+# For realistic playback, load a good orchestral / rock soundfont in your DAW.
 
 PPQ = 480
 BPM = 140
 OUT = "Obsurton_ABS_Boss_Theme_140BPM.mid"
+BAR = 4
 
-def vlq(n):
-    n = max(0, int(n))
-    out = [n & 0x7f]
-    n >>= 7
-    while n:
-        out.insert(0, (n & 0x7f) | 0x80)
-        n >>= 7
-    return bytes(out)
+def vlq(value):
+    value = max(0, int(value))
+    buf = [value & 0x7f]
+    value >>= 7
+    while value:
+        buf.insert(0, (value & 0x7f) | 0x80)
+        value >>= 7
+    return bytes(buf)
 
-def beat_tick(b):
-    return round(b * PPQ)
+def tick(beat):
+    return round(beat * PPQ)
 
-class MidiTrack:
-    def __init__(self, name, ch=None, program=None, volume=100):
-        self.events, self.order = [], 0
-        raw = name.encode()
-        self.add(0, b"\xff\x03" + vlq(len(raw)) + raw)
-        self.ch = ch
-        if ch is not None:
+class Track:
+    def __init__(self, name, channel=None, program=None, volume=100):
+        self.events = []
+        self.serial = 0
+        self.channel = channel
+        name_b = name.encode("utf-8")
+        self.add(0, b"\xff\x03" + vlq(len(name_b)) + name_b)
+        if channel is not None:
             if program is not None:
-                self.add(0, bytes([0xc0 | ch, program]))
-            self.add(0, bytes([0xb0 | ch, 7, volume]))
+                self.add(0, bytes([0xC0 | channel, program]))
+            self.add(0, bytes([0xB0 | channel, 7, volume]))
+            self.add(0, bytes([0xB0 | channel, 10, 64]))
 
-    def add(self, tick, data):
-        self.events.append((int(tick), self.order, data))
-        self.order += 1
+    def add(self, at, msg):
+        self.events.append((tick(at), self.serial, msg))
+        self.serial += 1
 
-    def note(self, pitch, start, dur, vel=90):
-        if self.ch is None:
+    def note(self, pitch, at, length, velocity=90):
+        if self.channel is None or length <= 0:
             return
         pitch = max(0, min(127, int(pitch)))
-        vel = max(1, min(127, int(vel)))
-        a, b = beat_tick(start), beat_tick(start + dur)
-        self.add(a, bytes([0x90 | self.ch, pitch, vel]))
-        self.add(b, bytes([0x80 | self.ch, pitch, 0]))
+        velocity = max(1, min(127, int(velocity)))
+        start, end = tick(at), tick(at + length)
+        self.add(at, bytes([0x90 | self.channel, pitch, velocity]))
+        # note-off has a slightly lower ordering priority at same tick
+        self.events.append((end, self.serial, bytes([0x80 | self.channel, pitch, 0])))
+        self.serial += 1
 
-    def chord(self, pitches, start, dur, vel=90, spread=0):
-        for i, p in enumerate(pitches):
-            self.note(p, start + i * spread, dur, vel - min(i * 2, 12))
+    def chord(self, pitches, at, length, velocity=85, spread=0.0):
+        for i, pitch in enumerate(pitches):
+            self.note(pitch, at + i * spread, length, velocity - min(12, i * 2))
 
-    def render(self, end):
-        self.events.sort(key=lambda e: (e[0], e[1]))
-        data, last = bytearray(), 0
-        for tick, _, msg in self.events:
-            data.extend(vlq(tick - last))
+    def render(self, end_beat):
+        self.events.sort(key=lambda item: (item[0], item[1]))
+        data = bytearray()
+        previous = 0
+        for at, _, msg in self.events:
+            data.extend(vlq(at - previous))
             data.extend(msg)
-            last = tick
-        data.extend(vlq(max(0, beat_tick(end) - last)))
+            previous = at
+        data.extend(vlq(max(0, tick(end_beat) - previous)))
         data.extend(b"\xff\x2f\x00")
         return b"MTrk" + struct.pack(">I", len(data)) + data
 
 tracks = []
-def track(name, ch, program, volume=100):
-    t = MidiTrack(name, ch, program, volume)
-    tracks.append(t)
-    return t
+def make_track(name, ch, program, volume=100):
+    obj = Track(name, ch, program, volume)
+    tracks.append(obj)
+    return obj
 
-# GM orchestral patches. Timpani is pitched on channel 10 (not drum channel 10).
-v1 = track("Violins I - Theme", 0, 48, 112)       # String Ensemble 1
-v2 = track("Violins II - Counterline", 1, 49, 100)
-viola = track("Violas - Inner Pulse", 2, 48, 105)
-cello = track("Cellos - Ostinato", 3, 48, 118)
-bass = track("Double Basses - Foundation", 4, 43, 120)
-horn = track("French Horns - Harmonic Power", 5, 60, 115)
-trumpet = track("Trumpets - Accents", 6, 56, 108)
-tbn = track("Trombones - Low Brass", 7, 57, 118)
-tuba = track("Tuba - Bass Weight", 8, 58, 120)
-timp = track("Timpani - Pitched Impacts", 10, 47, 115)
-perc = track("Orchestral Percussion - GM Drums", 9, None, 120)
+# General MIDI patches chosen to echo the reference palette:
+# grand/electric piano, pizzicato, church organ, choir, strings, guitar, bass and drums.
+piano = make_track("Grand Piano - Obsurton Motif", 0, 0, 108)
+epiano = make_track("Electric Piano - Dissonant Replies", 1, 4, 88)
+pizz = make_track("Pizzicato Strings - Nervous Ostinato", 2, 45, 104)
+organ = make_track("Church Organ - Shadow Chords", 3, 19, 94)
+choir = make_track("Choir Aahs - Distant Layer", 4, 52, 86)
+violins = make_track("Violins - Main Theme", 5, 48, 112)
+viola = make_track("Violas - Counterline", 6, 48, 100)
+cello = make_track("Cellos - Rhythmic Drive", 7, 42, 112)
+guitar = make_track("Distortion Guitar - Final Assault", 8, 30, 106)
+bass = make_track("Picked Bass - Low Foundation", 10, 34, 116)
+drums = make_track("Drum Kit - Impact and Drive", 9, None, 120)
 
-meta = MidiTrack("Tempo - Form - Markers")
+meta = Track("Tempo and Song Sections")
 mpqn = round(60000000 / BPM)
 meta.add(0, b"\xff\x51\x03" + mpqn.to_bytes(3, "big"))
 meta.add(0, b"\xff\x58\x04\x04\x02\x18\x08")
 def marker(bar, label):
-    b = label.encode()
-    meta.add(beat_tick(bar * 4), b"\xff\x06" + vlq(len(b)) + b)
+    raw = label.encode()
+    meta.add(bar * BAR, b"\xff\x06" + vlq(len(raw)) + raw)
 
-marker(0, "I - The Presence")
-marker(8, "II - The Obsurton Motif")
-marker(24, "III - Hunt")
-marker(40, "IV - Collapse")
-marker(48, "V - Final Assault")
-marker(64, "End - Unresolved")
+for b, name in [
+    (0, "I - Something in the Dark"),
+    (8, "II - Obsurton Theme"),
+    (24, "III - The Hunt"),
+    (40, "IV - System Collapse"),
+    (48, "V - Final Assault"),
+    (64, "End - The Shadow Remains")
+]:
+    marker(b, name)
 
-# Pitch language: D, Eb, F, G, A, Bb, C with chromatic Eb/A tension.
-# Theme is a deliberate phrase, not a random note cluster.
-theme = [
-    (74, 0, 1.0), (75, 1.0, 0.5), (81, 1.5, 1.0),
-    (79, 2.5, 0.5), (77, 3.0, 0.5), (75, 3.5, 0.5),
-    (74, 4.0, 1.5), (69, 5.5, 0.5), (70, 6.0, 1.0),
-    (75, 7.0, 1.0)
+# D Phrygian colour: D, Eb, F, G, A, Bb, C.
+# The D-Eb-A cell is the signature. The melody develops it rather than looping it.
+THEME_A = [
+    (74,0,.75),(75,.75,.25),(81,1,.75),(79,1.75,.5),
+    (77,2.25,.5),(75,2.75,.5),(74,3.25,.5),(69,3.75,.25)
 ]
-# Chord roots and voicings: Dm(b2), Bb, C, Eb, then dominant tension.
-progressions = [
-    ([38, 45, 50, 53], [62, 65, 69]),
-    ([34, 41, 46, 50], [62, 65, 70]),
-    ([36, 43, 48, 53], [60, 64, 67]),
-    ([39, 46, 51, 55], [63, 67, 70]),
+THEME_B = [
+    (70,0,.75),(74,.75,.5),(75,1.25,.5),(81,1.75,1.0),
+    (84,2.75,.5),(82,3.25,.5),(81,3.75,.25)
+]
+THEME_C = [
+    (86,0,.75),(84,.75,.5),(81,1.25,.5),(79,1.75,.75),
+    (77,2.5,.5),(75,3,.5),(74,3.5,.5)
 ]
 
-# I — low, measured introduction. The motif is foreshadowed by fragments.
+# Harmonic plan (one chord per bar): Dm(add b2), Bb, F/A, C,
+# Dm, Eb, Bb, A(b9). Voicings are deliberately open and dark.
+CHORDS = [
+    [50,53,57,62], [46,50,53,58], [45,53,57,60], [48,52,55,60],
+    [50,53,57,62], [51,55,58,63], [46,50,53,58], [45,51,55,60]
+]
+ROOTS = [38,34,33,36,38,39,34,33]
+BASS_ROOTS = [26,22,21,24,26,27,22,21]
+
+def put_melody(track, phrase, start, transpose=0, vel=95, gate=.92):
+    for pitch, offset, length in phrase:
+        track.note(pitch + transpose, start + offset, length * gate, vel)
+
+def drum(at, pitch, velocity=100, length=.12):
+    drums.note(pitch, at, length, velocity)
+
+def chord_bed(bar, intensity=1.0):
+    idx = bar % 8
+    root = ROOTS[idx]
+    voicing = CHORDS[idx]
+    s = bar * BAR
+    # low strings and organ hold the harmony; piano adds a broken-chord figure
+    cello.note(root, s, 3.65, int(72 * intensity))
+    organ.chord([p - 12 for p in voicing], s, 3.7, int(58 * intensity), .025)
+    for j, p in enumerate(voicing):
+        piano.note(p + 12, s + j * .5, .42, int(55 * intensity))
+    bass.note(BASS_ROOTS[idx], s, 2.8, int(76 * intensity))
+
+def piano_figure(bar, intensity=1.0):
+    s = bar * BAR
+    chord = CHORDS[bar % 8]
+    # Syncopated 8th-note broken chord, with a different inversion each bar.
+    order = [0,2,1,3,2,1,3,2] if bar % 2 == 0 else [0,1,3,2,1,3,2,1]
+    for i, ix in enumerate(order):
+        p = chord[ix] + 12
+        piano.note(p, s + i * .5, .34, int((65 + (i % 3) * 5) * intensity))
+
+def pizz_pattern(bar, intensity=1.0):
+    s = bar * BAR
+    # Uneven 3+3+2 pulse gives a stalking feel instead of a straight dance loop.
+    pitches = [62,65,63,69,68,65,75,74]
+    offsets = [0,.5,1,1.5,2,2.5,3,3.5]
+    for i, (p, off) in enumerate(zip(pitches, offsets)):
+        pizz.note(p + (12 if bar % 4 == 3 else 0), s + off, .28,
+                  int((62 + (i % 4) * 7) * intensity))
+
+# I — 8 bars: sparse, ominous, with a recognisable three-note warning.
 for bar in range(8):
-    s = bar * 4
-    root = [38, 34, 36, 39][bar % 4]
-    bass.note(root - 12, s, 3.7, 66 + bar * 3)
-    cello.note(root, s, 2.8, 65 + bar * 3)
-    if bar in (2, 6):
-        horn.chord([50, 57, 62], s + 2, 1.5, 62)
-    if bar in (3, 7):
-        v1.note([74, 75][bar == 7], s + 2.5, 1.0, 72)
-        v2.note(69, s + 3, 0.7, 55)
-    if bar in (0, 4):
-        timp.note(38, s, 1.0, 78)
-        perc.note(49, s, 0.5, 82)
+    s = bar * BAR
+    root = ROOTS[bar]
+    bass.note(BASS_ROOTS[bar], s, 3.2, 54 + bar * 2)
+    cello.note(root, s, 3.0, 52 + bar * 2)
+    if bar in (0,4):
+        piano.chord([50,57,62], s + 1.5, 1.1, 54, .08)
+        choir.chord([69,74], s + 2.0, 1.5, 42)
+    if bar in (2,6):
+        organ.chord([50,56,62,69], s + 1, 2.6, 50)
+        pizz.note(62, s + 3, .4, 52)
+    if bar == 3:
+        put_melody(piano, [(74,0,.7),(75,.75,.25),(81,1,.9)], s + 1, vel=62)
+    if bar == 7:
+        put_melody(violins, [(74,0,.7),(75,.75,.25),(81,1,.9),(79,2,.8)], s, vel=70)
+    if bar in (0,4):
+        drum(s,  timp_dummy := 49, 72)
+    if bar in (3,7):
+        drum(s + 3,  cymbal_dummy := 57, 68)
 
-# II — state the actual theme twice, with a countermelody and harmonic movement.
-for repeat in range(2):
-    base = 32 + repeat * 16
-    for phrase in range(2):
-        phrase_start = base + phrase * 8
-        for p, offset, dur in theme:
-            v1.note(p + (12 if repeat else 0), phrase_start + offset,
-                    dur * 0.92, 94 + repeat * 8)
-        # Counterline: longer notes answer the theme, not just doubled pitches.
-        answer = [(86, 0.0, 1.5), (84, 2.0, 1.0), (82, 3.5, 1.0),
-                  (81, 5.0, 1.0), (79, 6.5, 1.2)]
-        for p, off, dur in answer:
-            v2.note(p + (0 if repeat else -12), phrase_start + off,
-                    dur, 70 + repeat * 8)
-        # A moving inner harmony gives the phrase direction.
-        for i, p in enumerate([62, 65, 69, 70, 69, 65, 63, 62]):
-            viola.note(p, phrase_start + i, 0.82, 72 + (i % 3) * 5)
+# II — 16 bars: full statement of the theme, with answering violin and piano lines.
+for bar in range(8,24):
+    local = bar - 8
+    chord_bed(bar, .95)
+    piano_figure(bar, .88)
+    if local % 4 == 0:
+        put_melody(violins, THEME_A, bar * BAR, vel=100)
+    elif local % 4 == 1:
+        put_melody(violins, THEME_B, bar * BAR, vel=98)
+    elif local % 4 == 2:
+        put_melody(violins, THEME_C, bar * BAR, vel=96)
+    else:
+        put_melody(violins, THEME_A, bar * BAR, transpose=-12, vel=94)
+    # A true answering line, not merely the melody doubled in thirds.
+    answer = [(86,0,1.1),(84,1.5,.75),(82,2.5,.5),(81,3.25,.6)]
+    put_melody(viola, answer, bar * BAR, transpose=(-12 if local < 8 else 0), vel=67)
+    if local % 2 == 1:
+        choir.chord([69,74,77], bar * BAR, 3.4, 48 + local * 2)
+    if local >= 8:
+        pizz_pattern(bar, .8)
+        cello.note(ROOTS[bar % 8], bar * BAR + 2, 1.1, 92)
 
-# Harmonic bed beneath the theme: one chord per two bars.
-for i, (low, upper) in enumerate(progressions * 2):
-    s = 32 + i * 4
-    horn.chord(upper, s, 3.6, 78 + (i % 2) * 8)
-    cello.chord(low[:3], s, 3.2, 86)
-    bass.note(low[0] - 12, s, 3.5, 94)
-    tuba.note(low[0] - 24, s, 3.0, 72)
-
-# III — hunt: an ostinato with a defined 3+3+2 accent grouping.
-ost = [62, 65, 63, 69, 68, 65, 75, 74]
-for bar in range(24, 40):
-    s = bar * 4
-    for i, p in enumerate(ost):
-        at = s + i * 0.5
-        v1.note(p + 12, at, 0.34, 88 + (i % 3) * 8)
-        viola.note(p, at + 0.08, 0.28, 72)
-    # Low strings answer on changing beats; avoid a generic four-on-the-floor loop.
-    for off, pitch in [(0, 38), (1.5, 38), (2.5, 41)]:
-        cello.note(pitch, s + off, 0.72, 112)
-    bass.note(26 if bar % 2 == 0 else 27, s, 1.7, 120)
-    bass.note(33, s + 2.5, 0.8, 108)
+# III — 16 bars: hunt. Piano ostinato, pizzicato 3+3+2, bass movement and guitar accents.
+for bar in range(24,40):
+    s = bar * BAR
+    chord_bed(bar, 1.05)
+    piano_figure(bar, 1.12)
+    pizz_pattern(bar, 1.12)
+    # Short cello ostinato changes contour with the harmony.
+    root = ROOTS[bar % 8]
+    for off, p in [(0,root),(1.5,root+7),(2.5,root+3)]:
+        cello.note(p, s + off, .72, 106)
+    bass.note(BASS_ROOTS[bar % 8], s, 1.35, 118)
+    bass.note(BASS_ROOTS[bar % 8] + 7, s + 2.5, .85, 104)
     if bar % 2 == 0:
-        horn.chord([50, 56, 62, 69], s, 1.1, 106)
-        tbn.chord([38, 45, 51], s + 2, 0.85, 112)
-    trumpet.chord([74, 75], s + 3.0, 0.45, 90 + (bar % 3) * 8)
-    timp.note(38, s, 0.65, 110)
-    perc.note(49, s, 0.45, 118)
-    perc.note(51, s + 1.5, 0.25, 92)
-    perc.note(49, s + 2.5, 0.35, 108)
+        guitar.chord([root + 12, root + 19, root + 24], s + 1.5, .65, 72)
+        organ.chord([50,56,62,69], s, 1.5, 75)
+    if bar % 4 == 3:
+        put_melody(violins, THEME_B, s, transpose=12, vel=104)
+    # Drums: kick, low tom, snare and cymbal accents, varied every other bar.
+    drum(s, 36, 118)
+    drum(s + 1.5, 45, 92)
+    drum(s + 2, 38, 112)
+    drum(s + 3, 47, 98)
+    if bar % 2 == 1:
+        drum(s + 3.5, 51, 84)
+    if bar % 4 == 0:
+        drum(s, 49, 112)
 
-# IV — collapse: broad descending line, dissonant brass swells, then a real gap.
-collapse_line = [86, 84, 81, 79, 75, 74, 70, 69]
-for i, p in enumerate(collapse_line):
-    at = 160 + i * 2
-    v1.note(p, at, 1.65, 105 - i * 3)
-    v2.note(p - 12, at + 0.25, 1.3, 82)
-    viola.note([62, 63, 65][i % 3], at, 1.6, 80)
-    if i % 2 == 0:
-        horn.chord([50, 56, 57, 63], at, 1.5, 112)
-        tbn.chord([38, 45, 51], at, 1.5, 115)
-        timp.note(38, at, 0.8, 118)
-        perc.note(49, at, 0.6, 120)
+# IV — 8 bars: collapse. The melody falls apart into fragments; leave a real gap.
+collapse = [86,84,81,79,75,74,70,69]
+for i, pitch in enumerate(collapse):
+    bar = 40 + i
+    s = bar * BAR
+    chord_bed(bar, .72)
+    violins.note(pitch, s + .25, 1.25, 96 - i * 4)
+    viola.note(pitch - 12, s + 1.5, 1.0, 72)
+    epiano.chord([62,63,69], s + 2.5, .55, 62 + i * 3, .06)
+    if i in (0,2,4,6):
+        organ.chord([50,56,57,63], s, 2.6, 84)
+        guitar.chord([38,45,51], s + 2, 1.1, 90)
+        drum(s, 49, 120)
+        drum(s + 2, 47, 104)
+    if i in (3,7):
+        choir.chord([69,75,81], s, 3.0, 66)
 
-# One-bar silence at bar 44 (beat 176), then a short isolated impact.
-timp.note(26, 180, 0.7, 120)
-perc.note(49, 180, 0.5, 127)
+# Bar 47: silence except for one isolated low impact at the very end.
+drum(47 * BAR + 3.5, 36, 120)
+bass.note(26, 47 * BAR + 3.5, .35, 105)
 
-# V — final assault: theme returns in a higher register over a changing bass line.
-for bar in range(48, 64):
-    s = bar * 4
-    phrase_bar = (bar - 48) % 4
-    for p, off, dur in theme:
-        # Keep recognisable contour while varying the last phrase.
-        pitch = p + (12 if bar >= 56 else 0)
-        if bar >= 60 and off >= 5:
-            pitch += 2
-        v1.note(pitch, s + off, dur * 0.82, min(127, 103 + (bar - 48)))
-    for i, p in enumerate([86, 84, 82, 81]):
-        v2.note(p + (12 if bar >= 56 else 0), s + i * 1.0 + 0.5,
-                0.72, 82 + (bar % 3) * 5)
-    root = [26, 27, 34, 33][phrase_bar]
-    bass.note(root, s, 1.8, 127)
-    bass.note(root + 7, s + 2, 1.2, 118)
-    cello.chord([root + 12, root + 19], s, 1.5, 120)
-    cello.chord([root + 12, root + 19], s + 2, 1.1, 112)
-    horn.chord([50, 56, 62, 69], s, 1.4, 116)
-    tbn.chord([38, 45, 51], s + 2, 1.1, 120)
-    trumpet.chord([74, 81, 86], s + 3, 0.55, 112)
-    timp.note(38, s, 0.75, 127)
-    perc.note(49, s, 0.5, 127)
-    perc.note(51, s + 1, 0.25, 100)
-    perc.note(49, s + 2, 0.5, 120)
+# V — 16 bars: final assault. Theme returns higher, now with guitar and full ensemble.
+for bar in range(48,64):
+    s = bar * BAR
+    local = bar - 48
+    chord_bed(bar, 1.18)
+    piano_figure(bar, 1.28)
+    pizz_pattern(bar, 1.2)
+    phrase = [THEME_A, THEME_B, THEME_C, THEME_A][local % 4]
+    trans = 12 if local >= 8 else 0
+    put_melody(violins, phrase, s, transpose=trans, vel=min(124,108 + local))
+    # Brass-like weight comes from organ + low guitar rather than a generic heroic fanfare.
+    root = ROOTS[bar % 8]
+    guitar.chord([root + 12, root + 19, root + 24], s, 1.35, 92 + (local % 3) * 7)
+    guitar.chord([root + 12, root + 19], s + 2, .8, 84)
+    cello.chord([root, root + 7], s, 1.5, 112)
+    cello.chord([root, root + 7], s + 2, 1.0, 104)
+    organ.chord([50,56,62,69], s, 2.8, 82)
+    choir.chord([69,74,81], s, 3.3, 60 + (local // 4) * 7)
+    bass.note(BASS_ROOTS[bar % 8] - 12, s, 1.6, 126)
+    bass.note(BASS_ROOTS[bar % 8] - 5, s + 2, 1.0, 116)
+    drum(s, 36, 127)
+    drum(s + 1, 45, 98)
+    drum(s + 2, 38, 122)
+    drum(s + 3, 47, 108)
+    if local % 2 == 0:
+        drum(s + 3.5, 51, 94)
+    if local % 4 == 3:
+        drum(s + 3.5, 49, 116)
 
-# Final unresolved chord: strong cadence energy, deliberately no clean resolution.
-final = [26, 27, 38, 50, 56, 57, 63, 69, 74, 75, 81, 86]
-for t in [v1, v2, viola, cello, bass, horn, trumpet, tbn, tuba]:
-    t.chord(final, 252, 3.6, 127, spread=0.025)
-timp.note(26, 252, 2.8, 127)
-perc.note(49, 252, 1.2, 127)
+# Final hit: a compact, dissonant cluster centred on D / Eb / A.
+# Avoid spraying every pitch into every instrument; each section gets its own voicing.
+violins.chord([74,75,81,86], 252, 3.4, 126, .035)
+viola.chord([62,69,75], 252, 3.2, 112, .04)
+piano.chord([38,50,57,62,69], 252, 3.3, 118, .025)
+organ.chord([38,50,56,62,69], 252, 3.6, 108, .03)
+choir.chord([69,74,81], 252, 3.5, 94, .05)
+guitar.chord([38,45,51,57], 252, 2.8, 118, .025)
+cello.chord([26,38,45], 252, 3.2, 122, .03)
+bass.note(26, 252, 3.5, 127)
+drum(252, 36, 127)
+drum(252, 49, 127)
+drum(254, 51, 110)
 
 all_tracks = [meta] + tracks
-end = 256
-chunks = [t.render(end) for t in all_tracks]
+end_beat = 256
+chunks = [item.render(end_beat) for item in all_tracks]
 header = b"MThd" + struct.pack(">IHHH", 6, 1, len(chunks), PPQ)
-with open(OUT, "wb") as f:
-    f.write(header + b"".join(chunks))
+with open(OUT, "wb") as handle:
+    handle.write(header + b"".join(chunks))
 
 print("Generated:", OUT)
 print("Tracks:", len(all_tracks))
-print("Duration: about", round(end * 60 / BPM), "seconds")
+print("Tempo:", BPM, "BPM")
+print("Length:", round(end_beat * 60 / BPM), "seconds")
 print("Size:", os.path.getsize(OUT), "bytes")
